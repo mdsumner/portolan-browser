@@ -1,0 +1,23 @@
+// Exception to the org Renovate policy (portolan-ops renovate/default.json5).
+//
+// deck.gl-raster 0.10 replaces the layer props that the map uses. COGLayer
+// takes `source` in place of `geotiff`, and ZarrLayer takes `source` in place
+// of `node` and `metadata`. With the old props, both layers draw nothing and
+// report no error. No unit, e2e, or build check draws a raster, so the checks
+// pass. These four packages get their own pull request, and a person merges
+// it after the map code moves to the new props.
+{
+  packageRules: [
+    {
+      matchPackageNames: [
+        "@developmentseed/deck.gl-geotiff",
+        "@developmentseed/deck.gl-zarr",
+        "@developmentseed/geotiff",
+        "@developmentseed/geozarr",
+      ],
+      groupName: "deck.gl-raster",
+      groupSlug: "deck-gl-raster",
+      automerge: false,
+    },
+  ],
+}
