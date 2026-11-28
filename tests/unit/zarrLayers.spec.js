@@ -462,6 +462,9 @@ describe('makeZarrLayerProps', () => {
     // Every store here is a plain one, and the Icechunk fallback must not
     // reach for the real reader.
     icechunk: { IcechunkStore: { open: async () => { throw new Error('not a repository') } } },
+    // The layer draws from a ZarrSource. The stand-in records the node and
+    // the options it is opened with, which are what the layer reads.
+    ZarrSource: { open: async (input, options) => ({ input, options }) },
   })
   const open = (descriptor, box = bbox) =>
     makeZarrLayerProps(descriptor, { zarr: fakeZarr, bbox: box, deps: deps() })
@@ -543,6 +546,7 @@ describe('makeZarrLayerProps', () => {
       bbox,
       deps: {
         parseGeoZarrMetadata: attrs => parse(attrs),
+        ZarrSource: { open: async (input, options) => ({ input, options }) },
         icechunk: {
           IcechunkStore: {
             open: async (target) => {
@@ -772,6 +776,38 @@ describe('makeZarrLayerProps', () => {
       const { props } = await open(descriptor)
       expect(props.selection).toEqual({ time: 2 })
     })
+
+    it('reads spatial dimensions by position, whatever their names', async () => {
+      // The spatial convention gives the axis role by position. The first
+      // entry of `spatial:dimensions` names the Y axis, and the second names
+      // the X axis. BRAN2023 ocean output names them yt_ocean and xt_ocean.
+      // The real parser reads them. geozarr 0.9 refused every name but y, lat
+      // and latitude for Y, and x, lon and longitude for X.
+      parse = parseGeoZarrMetadata
+      fake.nodes = {
+        '/': { kind: 'group', attrs: {} },
+        '/eta_t': {
+          kind: 'array',
+          attrs: {
+            zarr_conventions: [
+              { uuid: '689b58e2-cf7b-45e0-9fff-9cfc0883d6b4', name: 'spatial:' },
+              { uuid: 'f17cb550-5864-4468-aeb7-f3180cfb622f', name: 'proj:' },
+            ],
+            'spatial:dimensions': ['yt_ocean', 'xt_ocean'],
+            'spatial:transform': [0.1, 0, 0, 0, 0.1, -75],
+            'spatial:shape': [1500, 3600],
+            'proj:code': 'EPSG:4326',
+          },
+          shape: [3, 1500, 3600],
+          chunks: [1, 300, 300],
+          dtype: 'float32',
+          dimensionNames: ['Time', 'yt_ocean', 'xt_ocean'],
+        },
+      }
+      const { props } = await open({ ...descriptor, id: 'zarr:data:eta_t', variable: { name: 'eta_t' } })
+      expect(props.source.input.path).toBe('/eta_t')
+      expect(props.selection).toEqual({ Time: 2 })
+    })
   })
 
   describe('a failure with no reason of its own', () => {
@@ -929,10 +965,10 @@ describe('makeZarrLayerProps', () => {
         render: { colormap_name: 'viridis', rescale: [[250, 320]] },
       }, { zarr: fakeZarr, bbox, deps: deps() })
 
-      expect(props.node.path).toBe('/temperature')
+      expect(props.source.input.path).toBe('/temperature')
       // The layer opens each level by the corrected path, relative to that
       // same group.
-      expect(props.metadata.multiscales.layout.map(l => l.asset)).toEqual(['0/temp', '1/temp'])
+      expect(props.source.options.geoZarrMetadata.multiscales.layout.map(l => l.asset)).toEqual(['0/temp', '1/temp'])
       expect(hasOverviews).toBe(true)
       expect(minZoom).toBe(zarrZoomGuard(
         nested, [{ width: 512, height: 512 }, { width: 128, height: 128 }], bbox,
@@ -943,8 +979,8 @@ describe('makeZarrLayerProps', () => {
       // A self-describing store that lists its levels coarsest first, with
       // every level already an array, so no level path needs rewriting.
       // `withMultiscalesLayout` reorders the levels finest first — which is
-      // the order ZarrLayer maps a tile's zoom onto — but `props.metadata`
-      // stayed undefined, so the layer read the store's own attributes and
+      // the order ZarrLayer maps a tile's zoom onto — but the source's
+      // `geoZarrMetadata` stayed undefined, so the layer read the store's own attributes and
       // put a world view on the FULL-RESOLUTION level, while the minimum zoom
       // computed here came from the real coarsest level. A request flood, not
       // a drawing fault.
@@ -985,8 +1021,8 @@ describe('makeZarrLayerProps', () => {
         title: 'A coarsest-first pyramid',
         render: { colormap_name: 'viridis', rescale: [[0, 1]] },
       })
-      expect(props.metadata).toBeDefined()
-      expect(props.metadata.multiscales.layout.map(l => l.asset)).toEqual(['fine', 'coarse'])
+      expect(props.source.options.geoZarrMetadata).toBeDefined()
+      expect(props.source.options.geoZarrMetadata.multiscales.layout.map(l => l.asset)).toEqual(['fine', 'coarse'])
     })
 
     it('leaves the metadata undefined for a store that needs no rewrite', async () => {
@@ -1021,7 +1057,7 @@ describe('makeZarrLayerProps', () => {
         title: 'A single-level store',
         render: { colormap_name: 'viridis', rescale: [[0, 1]] },
       })
-      expect(props.metadata).toBeUndefined()
+      expect(props.source.options.geoZarrMetadata).toBeUndefined()
     })
 
     it('describes an ndpyramid store from its levels\' own coordinate arrays', async () => {
@@ -1078,13 +1114,13 @@ describe('makeZarrLayerProps', () => {
       expect(hasOverviews).toBe(true)
       // Finest first, which is the order the layer reads the levels in, and
       // the reverse of the order the store wrote them.
-      expect(props.metadata.multiscales.layout.map(l => l.asset)).toEqual(['1/tavg', '0/tavg'])
-      expect(props.metadata['spatial:shape']).toEqual([8, 8])
-      expect(props.metadata['spatial:dimensions']).toEqual(['lat', 'lon'])
-      expect(props.metadata['proj:code']).toBe('EPSG:4326')
+      expect(props.source.options.geoZarrMetadata.multiscales.layout.map(l => l.asset)).toEqual(['1/tavg', '0/tavg'])
+      expect(props.source.options.geoZarrMetadata['spatial:shape']).toEqual([8, 8])
+      expect(props.source.options.geoZarrMetadata['spatial:dimensions']).toEqual(['lat', 'lon'])
+      expect(props.source.options.geoZarrMetadata['proj:code']).toBe('EPSG:4326')
       // Each level keeps its own cell size, read from its own coordinates.
-      expect(props.metadata.multiscales.layout[0]['spatial:transform'][0]).toBeCloseTo(22.5, 6)
-      expect(props.metadata.multiscales.layout[1]['spatial:transform'][0]).toBeCloseTo(45, 6)
+      expect(props.source.options.geoZarrMetadata.multiscales.layout[0]['spatial:transform'][0]).toBeCloseTo(22.5, 6)
+      expect(props.source.options.geoZarrMetadata.multiscales.layout[1]['spatial:transform'][0]).toBeCloseTo(45, 6)
     })
 
     it('reads the coarsest level\'s own chunking, not the finest level\'s', async () => {

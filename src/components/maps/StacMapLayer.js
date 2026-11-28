@@ -1450,7 +1450,8 @@ export default class StacMapLayer {
       // through a source that merges a tile with its adjacent mask tile into
       // one range request. A URL would have COGLayer open it with the raw HTTP
       // source, which costs two requests per masked tile. See utils/cogSource.
-      geotiff: await openCog(GeoTIFF, url),
+      // COGLayer opens a COGSource from the opened GeoTIFF.
+      source: await openCog(GeoTIFF, url),
       // Off-main-thread codec decode via a first-party worker pool (see
       // getDecoderPool). The CPU colormap loop in makeRenderTileLoader still runs
       // on the main thread, so it stays bounded there (see renders.js).

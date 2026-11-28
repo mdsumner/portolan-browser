@@ -873,19 +873,29 @@ export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null }
   // A single-level store whose data sits in a child array is the case the
   // level paths cannot express: there is no `multiscales` layout to correct,
   // so the layer would resolve the level as `.` and try to open the group
-  // itself as an array. `ZarrLayer` takes a pre-opened array for exactly this,
-  // and then never resolves a path — but it reads the GeoZarr attributes off
-  // whatever node it is given, and the spatial conventions live on the parent
-  // group, so they are passed explicitly. The FTW global store is this shape.
+  // itself as an array. `ZarrSource.open` takes a pre-opened array for exactly
+  // this, and then never resolves a path — but it reads the GeoZarr attributes
+  // off whatever node it is given, and the spatial conventions live on the
+  // parent group, so they are passed explicitly. The FTW global store is this shape.
   const singleLevelChild = meta.levels.length === 1 && !('shape' in group) && probe !== group;
   const node = singleLevelChild ? probe : group;
   const metadataOverride = singleLevelChild
     ? (metadata ?? attrs)
     : correctedMetadata;
 
+  // The layer draws from a `ZarrSource`. It opens the node chosen above, with
+  // the attributes chosen above in place of the node's own when they are set.
+  // The open reads metadata only and fetches no chunk.
+  const ZarrSource = deps?.ZarrSource
+    ?? (await import('@developmentseed/deck.gl-zarr')).ZarrSource;
+  const source = await orZarrError(
+    'The Zarr store could not be opened for drawing',
+    () => ZarrSource.open(node, metadataOverride ? { geoZarrMetadata: metadataOverride } : {}),
+  );
+
   const props = {
     id: `stac-zarr-${descriptor.id}`,
-    node,
+    source,
     selection,
     opacity: 0.9,
     // Keep the coarser tiles on the map until the finer level decodes.
@@ -912,7 +922,6 @@ export async function makeZarrLayerProps(descriptor, { zarr, bbox, deps = null }
     // chunk of its coarsest level. See zarrMinZoom.
     minZoom,
   };
-  if (metadataOverride) {props.metadata = metadataOverride;}
 
   // What to colour the variable with, when the collection declares nothing.
   //
